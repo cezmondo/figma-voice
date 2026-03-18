@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Comment Recorder</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      display: flex; flex-direction: column; align-items: center;
+      justify-content: center; min-height: 100vh;
+      background: #f7f7fa; color: #333; padding: 24px;
+    }
+    .card {
+      background: #fff; border-radius: 16px; padding: 32px 28px;
+      box-shadow: 0 4px 24px rgba(108,92,231,0.08); text-align: center;
+      max-width: 380px; width: 100%;
+    }
+    .logo { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 20px; }
+    .logo svg { flex-shrink: 0; }
+    .logo span { font-size: 16px; font-weight: 700; color: #6c5ce7; }
+    #status { font-size: 13px; color: #666; margin-bottom: 16px; min-height: 20px; transition: color 0.2s; }
+    #timer {
+      font-size: 48px; font-weight: 700; font-variant-numeric: tabular-nums;
+      margin-bottom: 20px; color: #333;
+    }
+    #waveform {
+      display: flex; align-items: center; justify-content: center;
+      gap: 2px; width: 100%; height: 48px; margin-bottom: 20px;
+    }
+    .wave-bar {
+      width: 3px; border-radius: 1.5px; background: #6c5ce7;
+      transition: height 0.08s ease; flex-shrink: 0;
+    }
+    .controls { display: flex; gap: 12px; justify-content: center; margin-bottom: 12px; }
+    button {
+      border: none; cursor: pointer; font-family: inherit;
+      font-size: 14px; font-weight: 600; padding: 12px 32px;
+      border-radius: 10px; transition: opacity 0.15s, transform 0.1s;
+    }
+    button:hover { opacity: 0.9; }
+    button:active { transform: scale(0.97); }
+    #recordBtn { background: #e74c3c; color: #fff; }
+    #stopBtn { background: #e74c3c; color: #fff; display: none; }
+    #doneMsg { display: none; padding: 16px; border-radius: 10px; background: #27ae6012; color: #27ae60; font-weight: 600; font-size: 14px; }
+    #errorMsg { display: none; padding: 12px; border-radius: 8px; background: #e74c3c10; color: #e74c3c; font-size: 12px; line-height: 1.5; }
+    .hint { font-size: 11px; color: #999; }
+    .powered { margin-top: 24px; font-size: 10px; color: #bbb; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M12 2a4 4 0 00-4 4v5a4 4 0 008 0V6a4 4 0 00-4-4z" stroke="#6c5ce7" stroke-width="2" fill="none"/>
+        <path d="M5 10v1a7 7 0 0014 0v-1" stroke="#6c5ce7" stroke-width="2" stroke-linecap="round"/>
+        <path d="M12 18v4" stroke="#6c5ce7" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <span>Voice Comment Recorder</span>
+    </div>
+    <div id="status">Click Record to start</div>
+    <div id="waveform"></div>
+    <div id="timer">0:00</div>
+    <div class="controls">
+      <button id="recordBtn">Record</button>
+      <button id="stopBtn">Stop Recording</button>
+    </div>
+    <div id="doneMsg">Recording saved! You can close this tab.</div>
+    <div id="errorMsg"></div>
+    <div class="hint" id="hint">Max 2 minutes</div>
+  </div>
+  <div class="powered">Figma Voice Comments Plugin</div>
+
+  <script>
+    // --- Config: read from URL params ---
+    var params = new URLSearchParams(window.location.search);
+    var sessionId = params.get("session");
+    var supabaseUrl = params.get("sb_url");
+    var supabaseKey = params.get("sb_key");
+
+    if (!sessionId || !supabaseUrl || !supabaseKey) {
+      document.getElementById("errorMsg").textContent = "Missing session parameters. Please start recording from the Figma plugin.";
+      document.getElementById("errorMsg").style.display = "block";
+      document.getElementById("recordBtn").style.display = "none";
+      document.getElementById("hint").style.display = "none";
+      throw new Error("Missing params");
+    }
+
+    // --- Minimal Supabase helpers (no SDK needed) ---
+    var headers = {
+      "apikey": supabaseKey,
+      "Authorization": "Bearer " + supabaseKey,
+      "Content-Type": "application/json",
+      "Prefer": "return=minimal"
+    };
+
+    function updateSession(data) {
+      return fetch(supabaseUrl + "/rest/v1/recording_sessions?id=eq." + sessionId, {
+        method: "PATCH",
+        headers: headers,
+        body: JSON.stringify(data)
+      });
+    }
+
+    function uploadAudio(blob) {
+      var filename = sessionId + "/" + Date.now() + ".webm";
+      return fetch(supabaseUrl + "/storage/v1/object/voice-audio/" + filename, {
+        method: "POST",
+        headers: {
+          "apikey": supabaseKey,
+          "Authorization": "Bearer " + supabaseKey,
+          "Content-Type": "audio/webm"
+        },
+        body: blob
+      }).then(function(res) {
+        if (!res.ok) throw new Error("Upload failed: " + res.status);
+        return supabaseUrl + "/storage/v1/object/public/voice-audio/" + filename;
+      });
+    }
+
+    // --- Recording state ---
+    var mediaRecorder = null;
+    var chunks = [];
+    var audioCtx = null;
+    var analyser = null;
+    var animFrame = 0;
+    var stream = null;
+    var startTime = 0;
+    var timerInterval = 0;
+    var maxDurationMs = 120000;
+    var WAVEFORM_BARS = 40;
+    var waveform = [];
+
+    var statusEl = document.getElementById("status");
+    var timerEl = document.getElementById("timer");
+    var recordBtn = document.getElementById("recordBtn");
+    var stopBtn = document.getElementById("stopBtn");
+    var waveformEl = document.getElementById("waveform");
+    var doneMsgEl = document.getElementById("doneMsg");
+    var errorMsgEl = document.getElementById("errorMsg");
+    var hintEl = document.getElementById("hint");
+
+    function formatTime(sec) {
+      var m = Math.floor(sec / 60);
+      var s = sec % 60;
+      return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    function updateWaveformUI() {
+      var html = "";
+      var bars = new Array(WAVEFORM_BARS).fill(0);
+      for (var i = 0; i < waveform.length; i++) {
+        bars[WAVEFORM_BARS - waveform.length + i] = waveform[i];
+      }
+      for (var j = 0; j < bars.length; j++) {
+        var h = Math.max(4, bars[j] * 40);
+        html += '<div class="wave-bar" style="height:' + h + 'px;opacity:' + (0.5 + bars[j] * 0.5) + '"></div>';
+      }
+      waveformEl.innerHTML = html;
+    }
+
+    function updateLevel() {
+      if (!analyser) return;
+      var data = new Uint8Array(analyser.fftSize);
+      analyser.getByteTimeDomainData(data);
+      var sum = 0;
+      for (var i = 0; i < data.length; i++) {
+        var val = (data[i] - 128) / 128;
+        sum += val * val;
+      }
+      var rms = Math.sqrt(sum / data.length);
+      var level = Math.min(1, rms * 3);
+
+      waveform.push(level);
+      if (waveform.length > WAVEFORM_BARS) waveform = waveform.slice(-WAVEFORM_BARS);
+      updateWaveformUI();
+      animFrame = requestAnimationFrame(updateLevel);
+    }
+
+    function cleanup() {
+      if (stream) { stream.getTracks().forEach(function(t) { t.stop(); }); stream = null; }
+      if (audioCtx) { audioCtx.close().catch(function(){}); audioCtx = null; }
+      analyser = null;
+      cancelAnimationFrame(animFrame);
+      clearInterval(timerInterval);
+    }
+
+    function showError(msg) {
+      errorMsgEl.textContent = msg;
+      errorMsgEl.style.display = "block";
+      statusEl.textContent = "Error";
+      statusEl.style.color = "#e74c3c";
+      updateSession({ status: "error" });
+    }
+
+    function startRecording() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showError("Microphone not available in this browser.");
+        return;
+      }
+
+      statusEl.textContent = "Requesting microphone...";
+      statusEl.style.color = "#666";
+      errorMsgEl.style.display = "none";
+
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(function(s) {
+        stream = s;
+        audioCtx = new AudioContext();
+        var source = audioCtx.createMediaStreamSource(stream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+
+        var mimeType = "audio/webm";
+        if (typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+          mimeType = "audio/webm;codecs=opus";
+        }
+
+        mediaRecorder = new MediaRecorder(stream, { mimeType: mimeType });
+        chunks = [];
+        waveform = [];
+
+        mediaRecorder.ondataavailable = function(e) {
+          if (e.data.size > 0) chunks.push(e.data);
+        };
+
+        mediaRecorder.onstop = function() {
+          statusEl.textContent = "Uploading...";
+          statusEl.style.color = "#6c5ce7";
+          stopBtn.style.display = "none";
+
+          var blob = new Blob(chunks, { type: "audio/webm" });
+          var durationSec = Math.round((Date.now() - startTime) / 1000);
+          cleanup();
+
+          uploadAudio(blob).then(function(publicUrl) {
+            return updateSession({
+              status: "done",
+              audio_url: publicUrl,
+              duration_seconds: durationSec
+            });
+          }).then(function() {
+            doneMsgEl.style.display = "block";
+            statusEl.textContent = "Done!";
+            statusEl.style.color = "#27ae60";
+            hintEl.style.display = "none";
+          }).catch(function(err) {
+            showError("Failed to upload: " + err.message);
+          });
+        };
+
+        mediaRecorder.start(100);
+        startTime = Date.now();
+        statusEl.textContent = "Recording...";
+        statusEl.style.color = "#e74c3c";
+        recordBtn.style.display = "none";
+        stopBtn.style.display = "inline-block";
+        updateSession({ status: "recording" });
+
+        timerInterval = setInterval(function() {
+          var elapsed = (Date.now() - startTime) / 1000;
+          timerEl.textContent = formatTime(Math.round(elapsed));
+          if (elapsed * 1000 >= maxDurationMs) stopRecording();
+        }, 200);
+
+        updateLevel();
+      }).catch(function(err) {
+        if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+          showError("Microphone access denied. Please allow access and reload this page.");
+        } else if (err.name === "NotFoundError") {
+          showError("No microphone found. Connect a microphone and reload.");
+        } else {
+          showError("Microphone error: " + err.message);
+        }
+      });
+    }
+
+    function stopRecording() {
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        mediaRecorder.stop();
+      }
+    }
+
+    recordBtn.addEventListener("click", startRecording);
+    stopBtn.addEventListener("click", stopRecording);
+
+    // Init waveform bars
+    updateWaveformUI();
+  </script>
+</body>
+</html>

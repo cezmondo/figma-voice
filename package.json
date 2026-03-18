@@ -1,0 +1,26 @@
+{
+  "name": "figma-voice-comments",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "npm run build:ui && npm run build:code",
+    "build:ui": "esbuild src/ui/index.tsx --bundle --outfile=dist/ui.js --loader:.tsx=tsx --loader:.ts=ts --loader:.css=css --target=es2020 --format=iife && node scripts/build-html.js",
+    "build:code": "esbuild src/code.ts --bundle --outfile=dist/code.js --target=es6 --format=iife",
+    "watch": "concurrently \"npm run watch:ui\" \"npm run watch:code\"",
+    "watch:ui": "esbuild src/ui/index.tsx --bundle --outfile=dist/ui.js --loader:.tsx=tsx --loader:.ts=ts --loader:.css=css --target=es2020 --format=iife --watch",
+    "watch:code": "esbuild src/code.ts --bundle --outfile=dist/code.js --target=es6 --format=iife --watch"
+  },
+  "devDependencies": {
+    "@figma/plugin-typings": "^1.100.0",
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "concurrently": "^8.2.0",
+    "esbuild": "^0.20.0",
+    "typescript": "^5.4.0"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.99.2",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  }
+}
