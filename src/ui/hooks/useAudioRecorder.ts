@@ -10,7 +10,7 @@ import {
 export type RecordingError = "not-supported" | "unknown" | "file-invalid";
 
 // The hosted recorder page URL — update this to your deployed URL
-const RECORDER_PAGE_URL = "https://cezcorpus.github.io/figma-voice-recorder/recorder.html";
+const RECORDER_PAGE_URL = "https://cezmondo-m1.github.io/figma-voice/recorder.html";
 
 interface UseAudioRecorderReturn {
   isRecording: boolean;
